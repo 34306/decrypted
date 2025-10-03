@@ -59,12 +59,6 @@ def check_macos_version() -> None:
         raise DecryptionError(f"This script requires macOS 15.0-15.2 (current version: {version})")
 
 
-def check_tools() -> None:
-    """Check if required tools are available"""
-    if subprocess.run(["which", "rabin2"], stdout=subprocess.PIPE).returncode != 0:
-        raise DecryptionError("radare2 is not installed. Please install with: brew install radare2")
-
-
 def check_root() -> None:
     """Check if running as root"""
     if os.geteuid() != 0:
@@ -248,31 +242,17 @@ def get_decrypted_content(
     return None
 
 
-def get_cryptid_offset(executable_path: str) -> int:
-    """Get cryptid offset using rabin2"""
-    # Get base address
-    process = subprocess.Popen(
-        ["rabin2", "-I", executable_path], 
-        stdout=subprocess.PIPE
-    )
-    output = process.stdout.read().decode()
-    baddr_match = re.search(r"baddr\s+0x([0-9a-f]+)", output)
-    if not baddr_match:
-        raise DecryptionError("Failed to get base address")
-    baddr = int(baddr_match.group(1), 16)
+def get_cryptid_offset(binary: lief.Binary) -> Optional[int]:
+    """Get cryptid offset"""
+   encryption_info = binary.encryption_info
+    if encryption_info is None:
+        progress.report("Encryption info not found")
+        return None
 
-    # Get cryptid virtual address
-    process = subprocess.Popen(
-        ["rabin2", "-H", executable_path], 
-        stdout=subprocess.PIPE
-    )
-    output = process.stdout.read().decode()
-    cryptid_match = re.search(r"0x([0-9a-f]+)\s+cryptid\s+", output)
-    if not cryptid_match:
-        raise DecryptionError("Failed to get cryptid address")
-    cryptid_vaddr = int(cryptid_match.group(1), 16)
-
-    return cryptid_vaddr - baddr
+    lc_start = encryption_info.command_offset
+    cryptid_offset = lc_start + 0x10
+    progress.report(f"Cryptid offset: {cryptid_offset}")
+    return cryptid_offset
 
 
 def create_ipa_file(
@@ -363,7 +343,6 @@ def main():
         progress.report("Performing system checks...", 1)
         check_root()
         check_macos_version()
-        check_tools()
         cleanup()
 
         # Launch and analyze target process
@@ -401,7 +380,7 @@ def main():
                 dst.write(decrypted_content)
 
             # Patch cryptid
-            cryptid_offset = get_cryptid_offset(binary_path)
+            cryptid_offset = get_cryptid_offset(binary)
             with open(output_path, "r+b") as f:
                 f.seek(cryptid_offset)
                 f.write(b"\x00")
